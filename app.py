@@ -1,13 +1,9 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
+
 import requests
 import streamlit as st
 from supabase import create_client
-
-# ================= CONFIGURACIÓN DE SUPABASE =================
-SUPABASE_URL = "https://ruevjfgysrdariugzebm.supabase.co"
-SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJ1ZXZqZmd5c3JkYXJpdWd6ZWJtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTM1NjU0NDMsImV4cCI6MjEwOTE0MTQ0M30.5KtT8V0AmWwdvY335_zDwwkWIBSiMHEshXALkASo7dA"
-supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 # ================= CONFIGURACIÓN DE LA PÁGINA =================
 st.set_page_config(
@@ -17,251 +13,213 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# ================= ESTILOS CSS & FUENTE ORBITRON =================
+CATEGORIAS = ["Suhaila", "Casa", "General"]
+FORMATO_DT = "%Y-%m-%d %H:%M"
+TZ = ZoneInfo("Europe/Madrid")
+
+
+# ================= CONEXIÓN (una sola vez, claves en secrets) =================
+@st.cache_resource
+def get_supabase():
+    return create_client(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"])
+
+
+supabase = get_supabase()
+
+
+# ================= DATOS (una sola consulta, cacheada) =================
+@st.cache_data(ttl=30, show_spinner=False)
+def cargar_tareas():
+    res = supabase.table("tasks").select("*").order("datetime").execute()
+    return res.data or []
+
+
+def refrescar():
+    cargar_tareas.clear()
+    st.rerun()
+
+
+def parsear_dt(texto):
+    try:
+        return datetime.strptime(texto, FORMATO_DT)
+    except (TypeError, ValueError):
+        return datetime.now(TZ).replace(tzinfo=None)
+
+
+# ================= ESTILOS =================
 st.markdown(
     """
     <style>
     @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;600;800&family=Inter:wght@300;400;600&display=swap');
-
-    html, body, [class*="css"] {
-        font-family: 'Inter', sans-serif;
-        background-color: #0b0f19;
-        color: #e2e8f0;
-    }
-
-    h1, h2, h3, .brand-title {
-        font-family: 'Orbitron', sans-serif;
-        letter-spacing: 1px;
-    }
-
+    html, body, [class*="css"] { font-family: 'Inter', sans-serif; color: #e2e8f0; }
+    .stApp { background-color: #0b0f19; }
+    h1, h2, h3, .brand-title { font-family: 'Orbitron', sans-serif; letter-spacing: 1px; }
     .stButton>button {
         background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
-        color: #38bdf8;
-        border: 1px solid #38bdf8;
-        font-family: 'Orbitron', sans-serif;
-        border-radius: 8px;
+        color: #38bdf8; border: 1px solid #38bdf8;
+        font-family: 'Orbitron', sans-serif; border-radius: 8px;
         transition: all 0.3s ease;
     }
-
     .stButton>button:hover {
-        background: #38bdf8;
-        color: #0f172a;
+        background: #38bdf8; color: #0f172a;
         box-shadow: 0 0 15px rgba(56, 189, 248, 0.5);
     }
     </style>
-""",
+    """,
     unsafe_allow_html=True,
 )
 
-# ================= HORA LOCAL ESPAÑA =================
-ahora_espana = datetime.now(ZoneInfo("Europe/Madrid"))
-fecha_hoy_str = ahora_espana.strftime("%Y-%m-%d")
+# ================= HORA LOCAL =================
+ahora = datetime.now(TZ)
+hoy_str = ahora.strftime("%Y-%m-%d")
+ahora_naive = ahora.replace(tzinfo=None)
 
 
-# ================= FUNCIÓN CALLMEBOT OFICIAL =================
-def enviar_aviso_callmebot(mensaje, usuario, apikey):
-  url = "https://api.callmebot.com/text.php"
-  params = {"user": usuario, "text": mensaje, "apikey": apikey}
-  try:
-    response = requests.get(url, params=params)
-    if response.status_code == 200:
-      return True, "OK"
-    else:
-      return False, f"HTTP {response.status_code}: {response.text}"
-  except Exception as e:
-    return False, str(e)
+# ================= AVISO TELEGRAM (CallMeBot) =================
+def enviar_aviso_callmebot(mensaje):
+    try:
+        r = requests.get(
+            "https://api.callmebot.com/text.php",
+            params={
+                "user": st.secrets["CALLMEBOT_USER"],
+                "text": mensaje,
+                "apikey": st.secrets["CALLMEBOT_KEY"],
+            },
+            timeout=10,
+        )
+        return (True, "OK") if r.status_code == 200 else (False, f"HTTP {r.status_code}: {r.text}")
+    except requests.RequestException as e:
+        return False, str(e)
 
 
-# ================= INTERFAZ PRINCIPAL =================
+# ================= CABECERA =================
 st.markdown(
-    "<h1 style='text-align: center; color: #38bdf8;'>🏠 MYHOME COMMAND"
-    " CENTER</h1>",
+    "<h1 style='text-align:center;color:#38bdf8;'>🏠 MYHOME COMMAND CENTER</h1>",
     unsafe_allow_html=True,
 )
 st.markdown(
-    f"<p style='text-align: center; color: #94a3b8;'>Hora local actual:"
-    f" {ahora_espana.strftime('%d/%m/%Y %H:%M')}</p>",
+    f"<p style='text-align:center;color:#94a3b8;'>Hora local: {ahora:%d/%m/%Y %H:%M}</p>",
     unsafe_allow_html=True,
 )
 st.markdown("---")
 
-# Comprobación de alertas del día de forma segura
 try:
-  response = (
-      supabase.table("tasks")
-      .select("*")
-      .in_("category", ["Suhaila", "Casa"])
-      .execute()
-  )
-  tareas = response.data if response.data else []
-  tareas_hoy = [
-      t for t in tareas if t.get("datetime", "").startswith(fecha_hoy_str)
-  ]
-  if tareas_hoy:
-    st.warning(
-        f"🚨 **Aviso diario:** Tienes {len(tareas_hoy)} tarea(s) programada(s)"
-        " para hoy en Suhaila o Casa."
-    )
-except Exception:
-  pass
+    tareas = cargar_tareas()
+except Exception as e:
+    st.error(f"No se pudo conectar con la base de datos: {e}")
+    st.stop()
 
-# Pestañas de navegación
+hoy = [
+    t for t in tareas
+    if t.get("category") in ("Suhaila", "Casa")
+    and (t.get("datetime") or "").startswith(hoy_str)
+    and t.get("status") != "done"
+]
+if hoy:
+    st.warning(f"🚨 **Aviso diario:** tienes {len(hoy)} tarea(s) para hoy en Suhaila o Casa.")
+
+
+# ================= SECCIÓN POR CATEGORÍA =================
+def gestionar_seccion(categoria):
+    st.subheader(f"Gestión de {categoria}")
+
+    with st.form(key=f"form_{categoria}", clear_on_submit=True):
+        titulo = st.text_input("Nuevo evento / tarea / recordatorio")
+        col_f, col_h = st.columns(2)
+        f_sel = col_f.date_input("Fecha", value=ahora.date())
+        h_sel = col_h.time_input("Hora", value=ahora.time().replace(second=0, microsecond=0))
+        if st.form_submit_button("Programar Evento"):
+            if not titulo.strip():
+                st.warning("Escribe un título.")
+            else:
+                try:
+                    supabase.table("tasks").insert({
+                        "title": titulo.strip(),
+                        "category": categoria,
+                        "datetime": f"{f_sel} {h_sel:%H:%M}",
+                        "status": "pending",
+                    }).execute()
+                    refrescar()
+                except Exception as e:
+                    st.error(f"Error al guardar: {e}")
+
+    items = [t for t in tareas if t.get("category") == categoria]
+    st.markdown("### Listado activo")
+    if not items:
+        st.info(f"No hay registros en {categoria}.")
+        return
+
+    for row in items:
+        hecha = row.get("status") == "done"
+        vencida = not hecha and parsear_dt(row["datetime"]) < ahora_naive
+        icono = "✅" if hecha else ("⚠️" if vencida else "📌")
+        titulo_txt = f"~~{row['title']}~~" if hecha else f"**{row['title']}**"
+
+        c1, c2, c3 = st.columns([5, 1, 1])
+        c1.markdown(f"{icono} {titulo_txt}  \n⏰ `{row['datetime']}`")
+        if c2.button("↩️" if hecha else "✔️", key=f"ok_{row['id']}", help="Marcar hecha / pendiente"):
+            supabase.table("tasks").update(
+                {"status": "pending" if hecha else "done"}
+            ).eq("id", row["id"]).execute()
+            refrescar()
+        if c3.button("🗑️", key=f"del_{row['id']}", help="Borrar"):
+            supabase.table("tasks").delete().eq("id", row["id"]).execute()
+            refrescar()
+
+    # Un único editor (en vez de un expander con 4 widgets por tarea)
+    with st.expander("✏️ Editar una tarea"):
+        mapa = {f"{r['title']} · {r['datetime']}": r for r in items}
+        elegida = mapa[st.selectbox("Tarea", list(mapa), key=f"sel_{categoria}")]
+        rid = elegida["id"]
+        dt = parsear_dt(elegida["datetime"])
+
+        with st.form(key=f"edit_{categoria}_{rid}"):
+            n_titulo = st.text_input("Título", value=elegida["title"])
+            n_cat = st.selectbox(
+                "Categoría",
+                CATEGORIAS,
+                index=CATEGORIAS.index(elegida["category"]) if elegida.get("category") in CATEGORIAS else 2,
+            )
+            ce_f, ce_h = st.columns(2)
+            n_f = ce_f.date_input("Fecha", value=dt.date())
+            n_h = ce_h.time_input("Hora", value=dt.time())
+            if st.form_submit_button("💾 Guardar cambios"):
+                try:
+                    supabase.table("tasks").update({
+                        "title": n_titulo.strip(),
+                        "category": n_cat,
+                        "datetime": f"{n_f} {n_h:%H:%M}",
+                    }).eq("id", rid).execute()
+                    refrescar()
+                except Exception as e:
+                    st.error(f"Error al actualizar: {e}")
+
+
 tab1, tab2, tab3, tab4 = st.tabs(
     ["📋 Suhaila", "🏠 Casa", "🌐 General", "⏰ Alarmas y Recordatorios"]
 )
-
-
-def gestionar_seccion(categoria):
-  st.subheader(f"Gestión de {categoria}")
-
-  with st.form(key=f"form_{categoria}"):
-    titulo = st.text_input("Nuevo evento / tarea / recordatorio")
-
-    # Selector tipo calendario y rueda de hora estilo alarma
-    col_f, col_h = st.columns(2)
-    with col_f:
-      f_sel = st.date_input("Fecha del evento", value=ahora_espana.date())
-    with col_h:
-      h_sel = st.time_input("Hora del evento", value=ahora_espana.time())
-
-    submitted = st.form_submit_button("Programar Evento")
-
-    if submitted and titulo:
-      fecha_hora_str = f"{f_sel} {h_sel.strftime('%H:%M')}"
-      try:
-        supabase.table("tasks").insert({
-            "title": titulo,
-            "category": categoria,
-            "datetime": fecha_hora_str,
-            "status": "pending",
-        }).execute()
-        st.success(f"¡Guardado en {categoria}!")
-        st.rerun()
-      except Exception as e:
-        st.error(f"Error al guardar: {e}")
-
-  st.markdown("### Listado Activo")
-  try:
-    res = (
-        supabase.table("tasks")
-        .select("*")
-        .eq("category", categoria)
-        .execute()
-    )
-    items = res.data if res.data else []
-
-    if not items:
-      st.info(f"No hay registros en {categoria}.")
-
-    for row in items:
-      col1, col2 = st.columns([4, 1])
-      with col1:
-        st.markdown(
-            f"📌 **{row['title']}**<br>⏰ `{row['datetime']}`",
-            unsafe_allow_html=True,
-        )
-      with col2:
-        if st.button("Borrar", key=f"del_{row['id']}"):
-          supabase.table("tasks").delete().eq("id", row["id"]).execute()
-          st.rerun()
-
-      # Bloque desplegable de edición para cada tarea
-      with st.expander(f"✏️ Editar '{row['title']}'"):
-        nuevo_titulo = st.text_input(
-            "Modificar Título", value=row["title"], key=f"t_edit_{row['id']}"
-        )
-        nueva_cat = st.selectbox(
-            "Modificar Categoría",
-            ["Suhaila", "Casa", "General"],
-            index=["Suhaila", "Casa", "General"].index(
-                row.get("category", "General")
-            )
-            if row.get("category") in ["Suhaila", "Casa", "General"]
-            else 2,
-            key=f"c_edit_{row['id']}",
-        )
-
-        try:
-          dt_parse = datetime.strptime(row["datetime"], "%Y-%m-%d %H:%M")
-        except:
-          dt_parse = ahora_espana
-
-        col_ef, col_eh = st.columns(2)
-        with col_ef:
-          nf_sel = st.date_input(
-              "Nueva Fecha", value=dt_parse.date(), key=f"f_edit_{row['id']}"
-          )
-        with col_eh:
-          nh_sel = st.time_input(
-              "Nueva Hora", value=dt_parse.time(), key=f"h_edit_{row['id']}"
-          )
-
-        if st.button("💾 Guardar Cambios", key=f"save_edit_{row['id']}"):
-          nuevo_dt_str = f"{nf_sel} {nh_sel.strftime('%H:%M')}"
-          try:
-            supabase.table("tasks").update({
-                "title": nuevo_titulo,
-                "category": nueva_cat,
-                "datetime": nuevo_dt_str,
-            }).eq("id", row["id"]).execute()
-            st.success("¡Tarea actualizada con éxito!")
-            st.rerun()
-          except Exception as e:
-            st.error(f"Error al actualizar: {e}")
-
-      st.markdown("---")
-  except Exception as e:
-    st.error(f"Error al cargar datos: {e}")
-
-
-# Renderizar contenido dentro de cada pestaña
 with tab1:
-  gestionar_seccion("Suhaila")
-
+    gestionar_seccion("Suhaila")
 with tab2:
-  gestionar_seccion("Casa")
-
+    gestionar_seccion("Casa")
 with tab3:
-  gestionar_seccion("General")
+    gestionar_seccion("General")
 
 with tab4:
-  st.subheader("⏰ Alarmas, Recordatorios y Telegram")
+    st.subheader("⏰ Alarmas, Recordatorios y Telegram")
+    pendientes = [t for t in tareas if t.get("status") != "done"]
+    if not pendientes:
+        st.info("No hay alarmas pendientes.")
 
-  tel_input = "@Jossee93"
-  apikey_input = "14.93"
-
-  st.markdown("### Alarmas Programadas")
-  try:
-    res = supabase.table("tasks").select("*").execute()
-    todas = res.data if res.data else []
-
-    if not todas:
-      st.info("No hay alarmas programadas.")
-    for row in todas:
-      col1, col2, col3 = st.columns([3, 1, 1])
-      with col1:
-        st.markdown(
-            f"🔔 **[{row.get('category')}] {row.get('title')}**<br>⏰"
-            f" `{row.get('datetime')}`",
-            unsafe_allow_html=True,
-        )
-      with col2:
-        if st.button("📲 Enviar Telegram", key=f"tg_{row['id']}"):
-          texto = (
-              f"🚨 *RECORDATORIO MYHOME*\n• [{row.get('category')}]"
-              f" {row.get('title')}\n⏰ Fecha: {row.get('datetime')}"
-          )
-          exito, detalle = enviar_aviso_callmebot(
-              texto, tel_input, apikey_input
-          )
-          if exito:
-            st.success("¡Enviado!")
-          else:
-            st.error(f"Fallo al enviar: {detalle}")
-      with col3:
-        if st.button("Borrar", key=f"del_alarm_{row['id']}"):
-          supabase.table("tasks").delete().eq("id", row["id"]).execute()
-          st.rerun()
-      st.markdown("---")
-  except Exception as e:
-    st.error(f"Error al cargar alarmas: {e}")
+    for row in pendientes:
+        c1, c2, c3 = st.columns([4, 1, 1])
+        c1.markdown(f"🔔 **[{row.get('category')}] {row.get('title')}**  \n⏰ `{row.get('datetime')}`")
+        if c2.button("📲 Telegram", key=f"tg_{row['id']}"):
+            ok, detalle = enviar_aviso_callmebot(
+                f"🚨 RECORDATORIO MYHOME\n• [{row.get('category')}] {row.get('title')}\n⏰ {row.get('datetime')}"
+            )
+            st.success("¡Enviado!") if ok else st.error(f"Fallo al enviar: {detalle}")
+        if c3.button("🗑️", key=f"del_alarm_{row['id']}"):
+            supabase.table("tasks").delete().eq("id", row["id"]).execute()
+            refrescar()
+        st.markdown("---")
